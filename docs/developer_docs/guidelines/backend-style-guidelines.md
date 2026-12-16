@@ -94,25 +94,37 @@ A list endpoint that backs a list view's global search registers a `BaseAllTextF
 
 ### Commands Pattern
 
-Use commands for business logic:
+Use commands for business logic, decorated with `@transaction()` so the command owns the transaction boundary (see [SIP-99C](https://github.com/apache/superset/issues/25828)):
 
 ```python
-from typing import Optional
+from typing import Any
+from marshmallow import ValidationError
 from superset.commands.base import BaseCommand
-from superset.dashboards.dao import DashboardDAO
+from superset.daos.dashboard import DashboardDAO
+from superset.utils.decorators import transaction
+
 
 class CreateDashboardCommand(BaseCommand):
-    def __init__(self, properties: Dict[str, Any]):
+    def __init__(self, properties: dict[str, Any]):
         self._properties = properties
 
+    @transaction()
     def run(self) -> Dashboard:
         self.validate()
-        return DashboardDAO.create(self._properties)
+        return DashboardDAO.create(attributes=self._properties)
 
     def validate(self) -> None:
         if not self._properties.get("dashboard_title"):
             raise ValidationError("Title is required")
 ```
+
+#### Where Validation Goes
+
+Follow this order when deciding where to enforce invariants (see [SIP-99C](https://github.com/apache/superset/issues/25828)):
+
+1. **Database constraints first** — enforce `NOT NULL`, foreign keys, and `UNIQUE` constraints at the DB layer and translate `IntegrityError` in the command when needed.
+2. **DAO layer** — for data-level checks the DB cannot enforce portably (such as app-level uniqueness checks on soft-deletable entities like dashboards, charts, and datasets that must ignore soft-deleted rows).
+3. **Command `validate()`** — for business rules (ownership, access, cross-field validation). Keep `validate()` focused on checking invariants rather than stashing or mutating state on `self`.
 
 ### Data Access Objects (DAOs)
 
@@ -125,7 +137,7 @@ See: [DAO Style Guidelines and Best Practices](./backend/dao-style-guidelines.md
 ```python
 import pytest
 from unittest.mock import patch
-from superset.dashboards.commands.create import CreateDashboardCommand
+from superset.commands.dashboard.create import CreateDashboardCommand
 
 def test_create_dashboard_success():
     properties = {
